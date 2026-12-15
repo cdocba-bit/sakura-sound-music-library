@@ -8,45 +8,70 @@ export function BulkUpload({ onAdded, go, personal = false }) {
   const [reading, setReading] = useState(false);
   const [message, setMessage] = useState("");
   const selection = useRef(0);
+  const [autoLookup, setAutoLookup] = useState(true);
+  async function lookupAlbums(items) {
+    setBusy(true); setMessage("Looking up missing albums…");
+    let found = 0, missed = 0;
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error("Sign in again to look up albums.");
+      for (let i = 0; i < items.length; i++) {
+        const row = items[i];
+        if (row.album || !row.title.trim() || !row.artist.trim() || row.status === "Uploaded") continue;
+        try {
+          let response;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            response = await fetch("/api/metadata", { method: "POST", signal: AbortSignal.timeout(22000), headers: {
+              "Content-Type": "application/json", Authorization: `Bearer ${token}`
+            }, body: JSON.stringify({ title: row.title, artist: row.artist }) });
+            if (response.status !== 429) break;
+            await new Promise(resolve => setTimeout(resolve, 1600));
+          }
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "Lookup unavailable.");
+          if (result.suggestion?.album) {
+            setRows(old => old.map((r, n) => n === i && !r.album ? { ...r, album: result.suggestion.album, status: `Suggested by ${result.suggestion.source}` } : r));
+            found++;
+          } else {
+            missed++;
+            setRows(old => old.map((r, n) => n === i ? { ...r, status: "No match found. Enter album if known." } : r));
+          }
+        } catch (error) {
+          missed++;
+          setRows(old => old.map((r, n) => n === i ? { ...r, status: error.message || "Lookup unavailable." } : r));
+        }
+        await new Promise(resolve => setTimeout(resolve, 1200));
+      }
+      setMessage(`Found ${found} album suggestion(s). ${missed} could not be matched. Review before uploading.`);
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
   async function selectFiles(event) {
     const files = Array.from(event.target.files || []);
     const version = ++selection.current;
-    setRows(files.map(file => ({ file, ...filenameDetails(file.name), status: "Reading tags…" })));
-    setReading(true); setMessage("");
-    const details = [];
-    for (const file of files) details.push({ file, ...await readMusicDetails(file), status: "Ready" });
-    if (selection.current === version) { setRows(details); setReading(false); }
+    const initial = files.map(file => ({ file, ...filenameDetails(file.name), status: "Reading tags…" }));
+    setRows(initial); setReading(true); setMessage("");
+    const details = new Array(files.length);
+    // Read a few files at a time and display each result as soon as it is ready.
+    let cursor = 0;
+    async function worker() {
+      while (cursor < files.length && selection.current === version) {
+        const i = cursor++;
+        details[i] = { file: files[i], ...await readMusicDetails(files[i]), status: "Ready" };
+        if (selection.current === version) setRows(old => old.map((r, n) => n === i ? details[i] : r));
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
+    if (selection.current === version) {
+      setReading(false);
+      if (!personal && autoLookup && details.some(r => r && !r.album && r.title && r.artist)) await lookupAlbums(details);
+    }
   }
   function edit(index, field, value) {
     setRows(old => old.map((row, i) => i === index ? { ...row, [field]: value } : row));
   }
-  async function findAlbums() {
-    setBusy(true); setMessage("Looking up missing albums on MusicBrainz…");
-    let found = 0;
-    try {
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (!token) throw new Error("Sign in again.");
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        if (row.album || !row.title.trim() || !row.artist.trim() || row.status === "Uploaded") continue;
-        let response;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          response = await fetch("/api/metadata", { method: "POST", headers: {
-            "Content-Type": "application/json", Authorization: `Bearer ${token}`
-          }, body: JSON.stringify({ title: row.title, artist: row.artist }) });
-          if (response.status !== 429) break;
-          await new Promise(resolve => setTimeout(resolve, 1600));
-        }
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Album lookup unavailable.");
-        if (result.suggestion?.album) { edit(i, "album", result.suggestion.album); found++; }
-        await new Promise(resolve => setTimeout(resolve, 1200));
-      }
-      setMessage(`Suggested ${found} album(s). Review the names before uploading.`);
-    } catch (error) { setMessage(error.message); }
-    setBusy(false);
-  }
+  function findAlbums() { return lookupAlbums(rows); }
   async function submit(event) {
     event.preventDefault();
     if (!hasSupabase) { setMessage("Connect Supabase to upload files."); return; }
@@ -78,13 +103,15 @@ export function BulkUpload({ onAdded, go, personal = false }) {
   return <div className="content"><div className="welcome-heading"><span className="eyebrow">{personal ? "YOUR MUSIC SPACE" : "LIBRARY OWNER"}</span>
     <h1>{personal ? "Upload personal music" : "Upload music"}</h1><p>Select several files. Song details are read from tags and filenames when available.</p></div>
     <form className="panel edit-form" onSubmit={submit}>
+      {!personal && <label className="lookup-option"><input type="checkbox" checked={autoLookup} disabled={busy || reading} onChange={e => setAutoLookup(e.target.checked)} /> Automatically suggest missing albums online</label>}
+      {!personal && <small className="inline-help">Online lookup sends song titles and artists to iTunes Search and, if needed, MusicBrainz. Review suggestions before uploading.</small>}
       <label className="file-picker">Choose audio files<input type="file" accept="audio/*,.m4a,.mp4" multiple disabled={busy || reading} onChange={selectFiles} /></label>
       {rows.map((row, i) => <div className="bulk-row" key={i}><b>{row.file.name}</b><div className="form-grid">
         {["title", "artist", "album"].map(field => <label key={field}>{field[0].toUpperCase()+field.slice(1)}
           <input value={row[field]} required={field !== "album"} disabled={busy || reading || row.status === "Uploaded"} onChange={e => edit(i, field, e.target.value)} /></label>)}
-      </div><small>{row.status}</small></div>)}
+      </div><small>{row.status}</small><p className="track-preview">{row.artist || "Unknown artist"} — {row.title || "Untitled"} · {row.album || "Album pending"}</p></div>)}
       {!personal && rows.length > 0 && <><button className="button button-outline" type="button" disabled={busy || reading} onClick={findAlbums}>Find missing albums online</button>
-        <small>MusicBrainz receives the title and artist of each lookup. Review suggestions before uploading.</small></>}
+        <small>Review suggested album names before uploading. You can edit any field.</small></>}
       <button className="button button-pink" disabled={busy || reading || !rows.some(r => r.status !== "Uploaded")}>{busy ? "Working…" : "Upload selected tracks"}</button>
       {message && <p role="status">{message}</p>}
       <button type="button" className="button button-outline" onClick={() => go(personal ? "library" : "songs")}>Back to library</button>

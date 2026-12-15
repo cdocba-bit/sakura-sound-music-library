@@ -57,3 +57,50 @@
 .daily-chart svg{width:100%;max-height:290px;display:block}
 .daily-chart details{color:var(--muted);font-size:12px}
 @media(max-width:800px){.analytics-charts{grid-template-columns:1fr}}
+
+/* Sakura branches and layered plum surfaces keep decoration behind content. */
+.main-area {
+  background-image: url("/sakura-botanical.svg"), radial-gradient(ellipse at 95% 0%, #352039 0, transparent 42%), linear-gradient(155deg, #151019, #0e0a11 65%);
+  background-repeat: no-repeat;
+  background-position: right top, top right, center;
+  background-size: min(38vw, 520px) auto, cover, cover;
+  background-attachment: fixed;
+}
+.sidebar {
+  background-image: radial-gradient(ellipse at 0% 100%, #39213b 0, transparent 42%), linear-gradient(180deg, #1d1420, #160f19);
+}
+.topbar { background: rgba(22, 15, 25, .92); }
+.panel, .stat-card {
+  background-image: linear-gradient(145deg, rgba(71, 44, 75, .34), transparent 55%);
+  box-shadow: 0 8px 24px #08060b26;
+}
+.owner-overview .welcome-heading, .content > .welcome-heading { text-shadow: 0 2px 16px #100b12; }
+.overview-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  position: relative; overflow: hidden; padding: clamp(22px, 3vw, 40px);
+  border: 1px solid #65405e; border-radius: 22px;
+  background: url("/sakura-botanical.svg") right top / min(50%, 450px) auto no-repeat,
+    radial-gradient(ellipse at 78% 60%, #673b60, transparent 47%),
+    linear-gradient(120deg, #27182d, #39233e 65%, #211526);
+}
+.overview-banner h2 { font: 800 clamp(23px, 3vw, 36px) Manrope, sans-serif; margin: 8px 0; letter-spacing: -.04em; }
+.overview-banner p { color: #ddc9df; max-width: 430px; line-height: 1.5; margin: 0 0 18px; }
+.studio-disc {
+  width: clamp(70px, 12vw, 160px); aspect-ratio: 1; border-radius: 50%; flex-shrink: 0;
+  display: grid; place-items: center; color: #f2a6c9; font-size: clamp(28px, 5vw, 64px);
+  background: repeating-radial-gradient(circle, #35213c 0 5px, #53324e 6px 7px);
+  border: 1px solid #996383; box-shadow: 0 12px 30px #100a16aa;
+}
+.studio-disc span { display: grid; place-items: center; width: 43%; aspect-ratio: 1; border-radius: 50%; background: #603752; }
+.overview-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; }
+.overview-grid h2 { margin: 8px 0; }
+.overview-grid .button { margin-top: 10px; }
+.overview-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lookup-option { display: flex !important; align-items: center; gap: 9px; }
+.lookup-option input { accent-color: var(--pink); }
+@media(max-width:760px) {
+  .main-area { background-size: 220px auto, cover, cover; }
+  .overview-grid { grid-template-columns: 1fr; }
+  .studio-disc { display: none; }
+}
+.track-preview { color: #e3c4dc; font-size: 12px; padding: 9px 12px; background: #342239; border-left: 2px solid var(--pink); border-radius: 4px 9px 9px 4px; overflow-wrap: anywhere; }

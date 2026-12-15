@@ -46,7 +46,7 @@ export function AccountManager({ users, isOwner, changeRole, deleteUser, deletin
     </div></div>;
 }
 
-export function Analytics({ overview, go }) {
+export function Analytics() {
   const [stats, setStats] = useState(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -62,7 +62,7 @@ export function Analytics({ overview, go }) {
     return () => { active = false; window.clearInterval(timer); };
   }, []);
   return <div className="content"><div className="welcome-heading"><span className="eyebrow">LIBRARY OWNER WORKSPACE</span>
-    <h1>{overview ? "Overview" : "Analytics"}</h1><p>Listening activity from your connected library.</p></div>
+    <h1>Analytics</h1><p>Listening activity from your connected library.</p></div>
     {error && <p role="alert">{error}</p>}
     {stats && <><div className="stats-grid">
       {[["TOTAL USERS",stats.users],["ONLINE NOW",stats.online],["ACTIVE IN 7 DAYS",stats.active_7d],["TOTAL PLAYS",stats.plays]].map(([label,value]) =>
@@ -71,7 +71,58 @@ export function Analytics({ overview, go }) {
     <div className="analytics-charts"><AlbumChart entries={stats.albums} /><ListenerChart entries={stats.listeners} /></div>
     <DailyChart entries={stats.daily} />
     <p className="inline-help">{stats.plays_7d} plays in the last 7 days.</p></>}
-    {overview && <div className="button-row"><button className="button button-outline" onClick={() => go("stats")}>View analytics</button><button className="button button-pink" onClick={() => go("upload")}>Upload music</button></div>}
+  </div>;
+}
+
+export function OwnerOverview({ songs, go }) {
+  const [activity, setActivity] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!hasSupabase) return;
+    let active = true;
+    async function refresh() {
+      const { data, error } = await supabase.rpc("library_analytics");
+      if (!active) return;
+      if (error) setError("Live listener activity is unavailable. Check advanced_features.sql in Supabase.");
+      else { setActivity(data); setError(""); }
+    }
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
+  const publicSongs = songs.filter(s => !s.private);
+  const albums = new Set(publicSongs.map(s => s.album).filter(a => a && a !== "Unsorted"));
+  const artists = new Set(publicSongs.map(s => s.artist).filter(Boolean));
+  const unsorted = publicSongs.filter(s => !s.album || s.album === "Unsorted").length;
+  return <div className="content owner-overview">
+    <div className="welcome-heading"><span className="eyebrow">LIBRARY OWNER WORKSPACE</span>
+      <h1>Overview</h1><p>Your catalog and workspace at a glance.</p></div>
+    <section className="overview-banner">
+      <div><span className="eyebrow">SAKURA SOUND STUDIO</span><h2>Library workspace</h2>
+        <p>Manage uploads, organize your catalog and keep your listeners connected.</p>
+        <button className="button button-pink" onClick={() => go("upload")}>＋ Upload music</button></div>
+      <div className="studio-disc" aria-hidden="true"><span>✿</span></div>
+    </section>
+    <div className="stats-grid">
+      {[["CATALOG SONGS",publicSongs.length],["ALBUMS",albums.size],["ARTISTS",artists.size],["ONLINE NOW",activity?.online ?? "—"]].map(([label,value]) =>
+        <div className="stat-card" key={label}><span className="eyebrow">{label}</span><b className="stat-value">{value}</b></div>)}
+    </div>
+    {error && <p role="alert" className="inline-help">{error}</p>}
+    <div className="overview-grid">
+      <section className="panel chart-panel"><span className="eyebrow">CATALOG</span><h2>Recently added</h2>
+        {publicSongs.length ? publicSongs.slice(0,5).map(s => <div className="account-entry" key={s.id}><div><b>{s.title}</b><small>{s.artist} · {s.album || "Unsorted"}</small></div></div>) : <p className="inline-help">Upload your first track to start the catalog.</p>}
+        <button className="button button-outline button-small" onClick={() => go("songs")}>Manage catalog</button>
+      </section>
+      <section className="panel chart-panel"><span className="eyebrow">WORKSPACE</span><h2>Quick actions</h2>
+        <p className="inline-help">{unsorted} catalog song(s) without an album.</p>
+        <div className="overview-actions">
+          <button className="button button-outline" onClick={() => go("review")}>Review uploads</button>
+          <button className="button button-outline" onClick={() => go("accounts")}>Manage accounts</button>
+          <button className="button button-outline" onClick={() => go("stats")}>Open analytics</button>
+        </div>
+        <p className="inline-help">Online counts activity within the last 2 minutes.</p>
+      </section>
+    </div>
   </div>;
 }
 
