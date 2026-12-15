@@ -40,3 +40,20 @@
 .listen-assistant form{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
 .listen-assistant label{flex:1;min-width:180px;margin:8px 0 0}
 .listen-assistant form button{margin-top:8px}
+
+.analytics-charts{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:16px 0}
+.donut-layout{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin-top:20px}
+.chart-donut{width:150px;aspect-ratio:1;border-radius:50%;display:grid;place-items:center;flex-shrink:0}
+.chart-donut>span{width:68%;height:68%;border-radius:50%;background:var(--panel);display:grid;place-content:center;text-align:center}
+.chart-donut small{color:var(--muted)}
+.chart-legend{flex:1;min-width:120px}
+.chart-legend>div{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px}
+.chart-legend i{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+.chart-legend b{margin-left:auto}
+.chart-bars>div{margin:14px 0}
+.chart-bars>div>div:first-child{display:flex;justify-content:space-between;gap:10px;font-size:13px}
+.chart-bar-track{height:10px;background:var(--panel2);border-radius:9px;overflow:hidden;margin-top:6px}
+.chart-bar-track i{display:block;height:100%;border-radius:9px}
+.daily-chart svg{width:100%;max-height:290px;display:block}
+.daily-chart details{color:var(--muted);font-size:12px}
+@media(max-width:800px){.analytics-charts{grid-template-columns:1fr}}

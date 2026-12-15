@@ -1,0 +1,92 @@
+import { useRef, useState } from "react";
+import { hasSupabase, supabase } from "./supabase.js";
+import { filenameDetails, readMusicDetails } from "./musicMetadata.js";
+
+export function BulkUpload({ onAdded, go, personal = false }) {
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [message, setMessage] = useState("");
+  const selection = useRef(0);
+  async function selectFiles(event) {
+    const files = Array.from(event.target.files || []);
+    const version = ++selection.current;
+    setRows(files.map(file => ({ file, ...filenameDetails(file.name), status: "Reading tags…" })));
+    setReading(true); setMessage("");
+    const details = [];
+    for (const file of files) details.push({ file, ...await readMusicDetails(file), status: "Ready" });
+    if (selection.current === version) { setRows(details); setReading(false); }
+  }
+  function edit(index, field, value) {
+    setRows(old => old.map((row, i) => i === index ? { ...row, [field]: value } : row));
+  }
+  async function findAlbums() {
+    setBusy(true); setMessage("Looking up missing albums on MusicBrainz…");
+    let found = 0;
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error("Sign in again.");
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (row.album || !row.title.trim() || !row.artist.trim() || row.status === "Uploaded") continue;
+        let response;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          response = await fetch("/api/metadata", { method: "POST", headers: {
+            "Content-Type": "application/json", Authorization: `Bearer ${token}`
+          }, body: JSON.stringify({ title: row.title, artist: row.artist }) });
+          if (response.status !== 429) break;
+          await new Promise(resolve => setTimeout(resolve, 1600));
+        }
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Album lookup unavailable.");
+        if (result.suggestion?.album) { edit(i, "album", result.suggestion.album); found++; }
+        await new Promise(resolve => setTimeout(resolve, 1200));
+      }
+      setMessage(`Suggested ${found} album(s). Review the names before uploading.`);
+    } catch (error) { setMessage(error.message); }
+    setBusy(false);
+  }
+  async function submit(event) {
+    event.preventDefault();
+    if (!hasSupabase) { setMessage("Connect Supabase to upload files."); return; }
+    setBusy(true); setMessage("");
+    let saved = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.status === "Uploaded") continue;
+      if (!row.title.trim() || !row.artist.trim()) { edit(i, "status", "Enter a title and artist."); continue; }
+      try {
+        const { data: session } = await supabase.auth.getSession();
+        const id = session.session?.user?.id;
+        if (!id) throw new Error("Sign in again.");
+        const path = `${id}/${crypto.randomUUID()}-${row.file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        const { error: uploadError } = await supabase.storage.from("music-files").upload(path, row.file, { upsert: false });
+        if (uploadError) throw uploadError;
+        const { data, error } = await supabase.from("songs").insert({
+          owner_id: personal ? id : null, title: row.title.trim(), artist_name: row.artist.trim(),
+          album_title: row.album.trim() || "Unsorted", file_path: path, visibility: personal ? "private" : "public"
+        }).select().single();
+        if (error) { await supabase.storage.from("music-files").remove([path]); throw error; }
+        onAdded({ id: data.id, title: data.title, artist: data.artist_name, album: data.album_title,
+          file_path: data.file_path, owner_id: data.owner_id, private: personal, color: "cover-violet", duration: "--:--" });
+        edit(i, "status", "Uploaded"); saved++;
+      } catch (error) { edit(i, "status", error.message || "Upload failed"); }
+    }
+    setBusy(false); setMessage(`${saved} track(s) uploaded. Failed tracks can be retried.`);
+  }
+  return <div className="content"><div className="welcome-heading"><span className="eyebrow">{personal ? "YOUR MUSIC SPACE" : "LIBRARY OWNER"}</span>
+    <h1>{personal ? "Upload personal music" : "Upload music"}</h1><p>Select several files. Song details are read from tags and filenames when available.</p></div>
+    <form className="panel edit-form" onSubmit={submit}>
+      <label className="file-picker">Choose audio files<input type="file" accept="audio/*,.m4a,.mp4" multiple disabled={busy || reading} onChange={selectFiles} /></label>
+      {rows.map((row, i) => <div className="bulk-row" key={i}><b>{row.file.name}</b><div className="form-grid">
+        {["title", "artist", "album"].map(field => <label key={field}>{field[0].toUpperCase()+field.slice(1)}
+          <input value={row[field]} required={field !== "album"} disabled={busy || reading || row.status === "Uploaded"} onChange={e => edit(i, field, e.target.value)} /></label>)}
+      </div><small>{row.status}</small></div>)}
+      {!personal && rows.length > 0 && <><button className="button button-outline" type="button" disabled={busy || reading} onClick={findAlbums}>Find missing albums online</button>
+        <small>MusicBrainz receives the title and artist of each lookup. Review suggestions before uploading.</small></>}
+      <button className="button button-pink" disabled={busy || reading || !rows.some(r => r.status !== "Uploaded")}>{busy ? "Working…" : "Upload selected tracks"}</button>
+      {message && <p role="status">{message}</p>}
+      <button type="button" className="button button-outline" onClick={() => go(personal ? "library" : "songs")}>Back to library</button>
+    </form></div>;
+}

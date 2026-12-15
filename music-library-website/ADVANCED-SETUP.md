@@ -24,3 +24,11 @@ The listener assistant works locally with a recommendation score using the reque
 - Search for an account in Account management. Use Set password only for an account you are authorized to manage.
 - Open Overview and Analytics after listeners have played tracks. Online counts reflect signed-in users with a visible app tab that reported activity in the last two minutes.
 - On the listener home page, enter a mood in the Sakura Listen Assistant and choose Find my mix.
+
+## Music details and charts
+
+The upload screen accepts multiple files for both listeners and administrators. It reads embedded title, artist and album tags in the browser and falls back to an "Artist - Title" filename. Review the fields before uploading. Files without an album are saved as Unsorted. The Artists page groups songs by artist and then by their album.
+
+For optional online album suggestions in the admin uploader, run the contents of supabase/metadata_lookup.sql once in Supabase SQL Editor. Then select files, fill any missing artist and title, and click Find missing albums online. This sends those titles and artists to MusicBrainz for matching. Suggestions may differ between releases. Review them before uploading. The lookup does not identify audio by its sound.
+
+Analytics now includes a donut for top albums, bars for top listeners, and a line chart for daily plays. Existing analytics SQL from the previous update is still used. No new SQL is needed for local tag reading, artist grouping or charts.

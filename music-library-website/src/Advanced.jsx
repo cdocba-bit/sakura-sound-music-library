@@ -1,58 +1,8 @@
+import { AlbumChart, ListenerChart, DailyChart } from "./AnalyticsCharts.jsx";
 import { useEffect, useState } from "react";
 import { hasSupabase, supabase } from "./supabase.js";
 
-export function BulkUpload({ onAdded, go }) {
-  const [rows, setRows] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  function selectFiles(event) {
-    setRows(Array.from(event.target.files || []).map(file => ({
-      file, title: file.name.replace(/\.[^.]+$/, ""), artist: "", album: "", status: "Ready"
-    })));
-    setMessage("");
-  }
-  function edit(index, field, value) {
-    setRows(old => old.map((row, i) => i === index ? { ...row, [field]: value } : row));
-  }
-  async function submit(event) {
-    event.preventDefault();
-    if (!hasSupabase) { setMessage("Connect Supabase to upload files."); return; }
-    setBusy(true); setMessage("");
-    let saved = 0;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      if (row.status === "Uploaded") continue;
-      try {
-        const { data: session } = await supabase.auth.getSession();
-        const id = session.session?.user?.id;
-        if (!id) throw new Error("Sign in again.");
-        const path = `${id}/${crypto.randomUUID()}-${row.file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const { error: uploadError } = await supabase.storage.from("music-files").upload(path, row.file, { upsert: false });
-        if (uploadError) throw uploadError;
-        const { data, error } = await supabase.from("songs").insert({
-          owner_id: null, title: row.title.trim(), artist_name: row.artist.trim(),
-          album_title: row.album.trim() || "Singles", file_path: path, visibility: "public"
-        }).select().single();
-        if (error) { await supabase.storage.from("music-files").remove([path]); throw error; }
-        onAdded({ id: data.id, title: data.title, artist: data.artist_name, album: data.album_title,
-          file_path: data.file_path, owner_id: data.owner_id, private: false, color: "cover-violet", duration: "--:--" });
-        edit(i, "status", "Uploaded"); saved++;
-      } catch (error) { edit(i, "status", error.message || "Upload failed"); }
-    }
-    setBusy(false); setMessage(`${saved} track(s) uploaded in this batch. Failed tracks can be retried.`);
-  }
-  return <div className="content"><div className="welcome-heading"><span className="eyebrow">LIBRARY OWNER</span><h1>Upload music</h1><p>Select multiple audio files and add their details before uploading.</p></div>
-    <form className="panel edit-form" onSubmit={submit}>
-      <label className="file-picker">Choose audio files<input type="file" accept="audio/*" multiple disabled={busy} onChange={selectFiles} /></label>
-      {rows.map((row, i) => <div className="bulk-row" key={i}><b>{row.file.name}</b><div className="form-grid">
-        {["title", "artist", "album"].map(field => <label key={field}>{field[0].toUpperCase()+field.slice(1)}
-          <input value={row[field]} required={field !== "album"} disabled={busy || row.status === "Uploaded"} onChange={e => edit(i, field, e.target.value)} /></label>)}
-      </div><small>{row.status}</small></div>)}
-      <button className="button button-pink" disabled={busy || !rows.some(r => r.status !== "Uploaded")}>{busy ? "Uploading…" : "Upload selected tracks"}</button>
-      {message && <p role="status">{message}</p>}
-      <button type="button" className="button button-outline" onClick={() => go("songs")}>View music library</button>
-    </form></div>;
-}
+export { BulkUpload } from "./BulkUpload.jsx";
 
 export function AccountManager({ users, isOwner, changeRole, deleteUser, deletingUserId, notice }) {
   const [query, setQuery] = useState("");
@@ -118,14 +68,9 @@ export function Analytics({ overview, go }) {
       {[["TOTAL USERS",stats.users],["ONLINE NOW",stats.online],["ACTIVE IN 7 DAYS",stats.active_7d],["TOTAL PLAYS",stats.plays]].map(([label,value]) =>
         <div className="stat-card" key={label}><span>{label}</span><b className="stat-value">{value}</b></div>)}
     </div><p className="inline-help">Online means the app reported activity within the last 2 minutes.</p>
-    <div className="admin-dashboard-grid">
-      {[["Top albums",stats.albums],["Top listeners",stats.listeners]].map(([title, entries]) => <div className="panel chart-panel" key={title}><h2>{title}</h2>
-        {entries.length ? entries.map((entry,i) => <div className="account-entry" key={i}><b>{i+1}. {entry.name}</b><span>{entry.plays} plays</span></div>) : <p>No recorded plays yet.</p>}
-      </div>)}
-    </div><div className="panel chart-panel"><h2>Daily plays · last 7 days</h2>
-      {stats.daily.length ? stats.daily.map(day => <div className="account-entry" key={day.day}><span>{day.day} UTC</span><b>{day.plays} plays</b></div>) : <p>No activity yet.</p>}
-      <p className="inline-help">{stats.plays_7d} plays in the last 7 days.</p>
-    </div></>}
+    <div className="analytics-charts"><AlbumChart entries={stats.albums} /><ListenerChart entries={stats.listeners} /></div>
+    <DailyChart entries={stats.daily} />
+    <p className="inline-help">{stats.plays_7d} plays in the last 7 days.</p></>}
     {overview && <div className="button-row"><button className="button button-outline" onClick={() => go("stats")}>View analytics</button><button className="button button-pink" onClick={() => go("upload")}>Upload music</button></div>}
   </div>;
 }
