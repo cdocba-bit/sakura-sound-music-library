@@ -1,3 +1,5 @@
+import { MoodPicker } from "./CatalogManager.jsx";
+import { suggestAudioMood } from "./listening.js";
 import { useRef, useState } from "react";
 import { hasSupabase, supabase } from "./supabase.js";
 import { filenameDetails, readMusicDetails } from "./musicMetadata.js";
@@ -72,6 +74,32 @@ export function BulkUpload({ onAdded, go, personal = false }) {
     setRows(old => old.map((row, i) => i === index ? { ...row, [field]: value } : row));
   }
   function findAlbums() { return lookupAlbums(rows); }
+  async function analyzeRow(index) {
+    setBusy(true); setMessage("Analyzing audio…");
+    try {
+      const result = await suggestAudioMood(rows[index].file);
+      if (result.mood) {
+        setRows(old => old.map((r,i) => i === index ? { ...r, moods: [...new Set([...(r.moods || []), result.mood])], moodSource: "audio suggestion" } : r));
+        setMessage(`Suggested ${result.mood}. Review by listening before uploading.`);
+      } else setMessage("Audio features were inconclusive. Choose a mood after listening.");
+    } catch (e) { setMessage(e.message || "Could not analyze this file."); }
+    finally { setBusy(false); }
+  }
+  async function analyzeAll() {
+    setBusy(true); let suggested = 0, skipped = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].status === "Uploaded" || rows[i].moods?.length) continue;
+      try {
+        const result = await suggestAudioMood(rows[i].file);
+        if (result.mood) {
+          const mood = result.mood;
+          setRows(old => old.map((r,n) => n === i ? { ...r, moods: [mood], moodSource: "audio suggestion" } : r));
+          suggested++;
+        } else skipped++;
+      } catch { skipped++; }
+    }
+    setBusy(false); setMessage(`Suggested moods for ${suggested} track(s); ${skipped} need review. Listen and adjust the tags before uploading.`);
+  }
   async function submit(event) {
     event.preventDefault();
     if (!hasSupabase) { setMessage("Connect Supabase to upload files."); return; }
@@ -90,11 +118,12 @@ export function BulkUpload({ onAdded, go, personal = false }) {
         if (uploadError) throw uploadError;
         const { data, error } = await supabase.from("songs").insert({
           owner_id: personal ? id : null, title: row.title.trim(), artist_name: row.artist.trim(),
-          album_title: row.album.trim() || "Unsorted", file_path: path, visibility: personal ? "private" : "public"
+          album_title: row.album.trim() || "Unsorted", file_path: path, visibility: personal ? "private" : "public",
+          mood_tags: row.moods || [], mood_source: row.moodSource || "unreviewed"
         }).select().single();
         if (error) { await supabase.storage.from("music-files").remove([path]); throw error; }
         onAdded({ id: data.id, title: data.title, artist: data.artist_name, album: data.album_title,
-          file_path: data.file_path, owner_id: data.owner_id, private: personal, color: "cover-violet", duration: "--:--" });
+          file_path: data.file_path, owner_id: data.owner_id, moods: data.mood_tags || [], moodSource: data.mood_source, private: personal, color: "cover-violet", duration: "--:--" });
         edit(i, "status", "Uploaded"); saved++;
       } catch (error) { edit(i, "status", error.message || "Upload failed"); }
     }
@@ -106,10 +135,13 @@ export function BulkUpload({ onAdded, go, personal = false }) {
       {!personal && <label className="lookup-option"><input type="checkbox" checked={autoLookup} disabled={busy || reading} onChange={e => setAutoLookup(e.target.checked)} /> Automatically suggest missing albums online</label>}
       {!personal && <small className="inline-help">Online lookup sends song titles and artists to iTunes Search and, if needed, MusicBrainz. Review suggestions before uploading.</small>}
       <label className="file-picker">Choose audio files<input type="file" accept="audio/*,.m4a,.mp4" multiple disabled={busy || reading} onChange={selectFiles} /></label>
+      {rows.length > 0 && <button type="button" className="button button-outline" disabled={busy || reading} onClick={analyzeAll}>Suggest audio moods for untagged tracks</button>}
       {rows.map((row, i) => <div className="bulk-row" key={i}><b>{row.file.name}</b><div className="form-grid">
         {["title", "artist", "album"].map(field => <label key={field}>{field[0].toUpperCase()+field.slice(1)}
           <input value={row[field]} required={field !== "album"} disabled={busy || reading || row.status === "Uploaded"} onChange={e => edit(i, field, e.target.value)} /></label>)}
-      </div><small>{row.status}</small><p className="track-preview">{row.artist || "Unknown artist"} — {row.title || "Untitled"} · {row.album || "Album pending"}</p></div>)}
+      </div><MoodPicker value={row.moods || []} disabled={busy || reading || row.status === "Uploaded"} onChange={moods => setRows(old => old.map((r,n) => n === i ? { ...r, moods, moodSource: "reviewed" } : r))} />
+        <button type="button" className="text-button pink-text" disabled={busy || reading || row.status === "Uploaded"} onClick={() => analyzeRow(i)}>Suggest audio mood</button>
+        <small>{row.status}</small><p className="track-preview">{row.artist || "Unknown artist"} — {row.title || "Untitled"} · {row.album || "Album pending"}</p></div>)}
       {!personal && rows.length > 0 && <><button className="button button-outline" type="button" disabled={busy || reading} onClick={findAlbums}>Find missing albums online</button>
         <small>Review suggested album names before uploading. You can edit any field.</small></>}
       <button className="button button-pink" disabled={busy || reading || !rows.some(r => r.status !== "Uploaded")}>{busy ? "Working…" : "Upload selected tracks"}</button>

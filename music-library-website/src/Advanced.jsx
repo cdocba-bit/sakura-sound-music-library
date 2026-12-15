@@ -1,5 +1,6 @@
-import { AlbumChart, ListenerChart, DailyChart } from "./AnalyticsCharts.jsx";
+import { AlbumChart, ListenerChart, DailyChart, ArtistChart } from "./AnalyticsCharts.jsx";
 import { useEffect, useState } from "react";
+import { requestedMood, matchesRequest, shuffled } from "./listening.js";
 import { hasSupabase, supabase } from "./supabase.js";
 
 export { BulkUpload } from "./BulkUpload.jsx";
@@ -53,9 +54,9 @@ export function Analytics() {
     if (!hasSupabase) { setError("Connect Supabase to view live analytics."); return; }
     let active = true;
     async function refresh() {
-      const { data, error } = await supabase.rpc("library_analytics");
+      const { data, error } = await supabase.rpc("library_analytics_with_artists");
       if (!active) return;
-      if (error) setError("Analytics unavailable. Run advanced_features.sql in Supabase.");
+      if (error) setError("Analytics unavailable. Run studio_refinements.sql in Supabase.");
       else { setStats(data); setError(""); }
     }
     refresh(); const timer = window.setInterval(refresh, 60000);
@@ -69,6 +70,7 @@ export function Analytics() {
         <div className="stat-card" key={label}><span>{label}</span><b className="stat-value">{value}</b></div>)}
     </div><p className="inline-help">Online means the app reported activity within the last 2 minutes.</p>
     <div className="analytics-charts"><AlbumChart entries={stats.albums} /><ListenerChart entries={stats.listeners} /></div>
+    <ArtistChart entries={stats.artists} />
     <DailyChart entries={stats.daily} />
     <p className="inline-help">{stats.plays_7d} plays in the last 7 days.</p></>}
   </div>;
@@ -135,26 +137,28 @@ export function ListenAssistant({ songs, favorites, history, playSong, userName 
     event.preventDefault(); setBusy(true);
     const publicSongs = songs.filter(s => !s.private);
     const query = mood.toLowerCase().trim();
-    const words = query.split(/\W+/).filter(w => w.length > 2);
-    const scored = publicSongs.map(s => ({ song: s, score:
-      words.reduce((n,w) => n + ([s.title,s.artist,s.album].join(" ").toLowerCase().includes(w) ? 4 : 0), 0)
-      + (favorites.includes(s.id) ? 2 : 0) + (history.slice(0,5).includes(s.id) ? 1 : 0) + Math.random()
-    })).sort((a,b) => b.score-a.score);
-    let picks = scored.slice(0,5).map(x => x.song);
-    let source = "Smart mix based on your library and listening activity.";
-    if (hasSupabase && publicSongs.length) {
+    const moodType = requestedMood(query);
+    const candidates = shuffled(publicSongs.filter(s => matchesRequest(s, query, moodType)));
+    let picks = candidates.slice(0, 5);
+    let source = moodType
+      ? `Tracks tagged ${moodType}. Mood labels are reviewed or estimated and can vary by listener.`
+      : "Matches from your public library.";
+    if (!picks.length) source = moodType
+      ? `No tracks are tagged ${moodType} yet. Ask the library owner to review and tag songs in Music library.`
+      : "No matching songs found. Try an artist, song, or mood.";
+    if (hasSupabase && candidates.length) {
       try {
         const { data } = await supabase.auth.getSession();
-        const candidates = scored.slice(0,100).map(x => x.song);
-        const response = await fetch("/api/recommend", { method: "POST", headers: {
+        const allowed = candidates.slice(0,100);
+        const response = await fetch("/api/recommend", { method: "POST", signal: AbortSignal.timeout(16000), headers: {
           "Content-Type": "application/json", Authorization: `Bearer ${data.session?.access_token || ""}`
-        }, body: JSON.stringify({ mood: mood.slice(0,200), tracks: candidates.map(({id,title,artist,album}) => ({id,title,artist,album})) }) });
+        }, body: JSON.stringify({ mood: mood.slice(0,200), tracks: allowed.map(({id,title,artist,album}) => ({id,title,artist,album})) }) });
         if (response.ok) {
           const { ids } = await response.json();
-          const selected = ids.map(id => candidates.find(s => s.id === id)).filter(Boolean);
-          if (selected.length) { picks = selected; source = "AI recommendations from your public catalog."; }
+          const selected = ids.map(id => allowed.find(s => s.id === id)).filter(Boolean);
+          if (selected.length) { picks = selected; source = "AI ranked these matching tracks from your library."; }
         }
-      } catch { /* The local mix remains available. */ }
+      } catch { /* Keep the matching catalog tracks. */ }
     }
     setResults(picks); setLabel(source); setBusy(false);
   }
@@ -165,6 +169,6 @@ export function ListenAssistant({ songs, favorites, history, playSong, userName 
       <button className="button button-pink" disabled={busy || !songs.length}>{busy ? "Finding songs…" : "Find my mix"}</button></form>
     {label && <p className="inline-help">{label}</p>}
     {results.map(s => <div className="account-entry" key={s.id}><div><b>{s.title}</b><small>{s.artist}</small></div>
-      <button className="text-button pink-text" onClick={() => playSong(s)}>▶ Play</button></div>)}
+      <button className="text-button pink-text" onClick={() => playSong(s, { queue: results })}>▶ Play</button></div>)}
   </section>;
 }

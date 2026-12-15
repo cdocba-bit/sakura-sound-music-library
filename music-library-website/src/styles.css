@@ -104,3 +104,23 @@
   .studio-disc { display: none; }
 }
 .track-preview { color: #e3c4dc; font-size: 12px; padding: 9px 12px; background: #342239; border-left: 2px solid var(--pink); border-radius: 4px 9px 9px 4px; overflow-wrap: anywhere; }
+/* Keep checkbox controls at their native size inside forms. */
+.lookup-option input[type="checkbox"], .mood-picker input[type="checkbox"] {
+  width: 16px !important; height: 16px !important; min-height: 0 !important;
+  padding: 0 !important; margin: 0; flex: 0 0 16px; accent-color: var(--pink);
+}
+.lookup-option { justify-content: flex-start !important; gap: 9px !important; }
+.mood-picker { border: 1px solid var(--line); border-radius: 12px; padding: 12px; color: var(--muted); }
+.mood-options { display: flex; gap: 14px; flex-wrap: wrap; }
+.mood-options label { display: inline-flex !important; align-items: center; gap: 6px; text-transform: capitalize; }
+.catalog-panel { padding: 8px 20px; }
+.catalog-group + .catalog-group { border-top: 1px solid var(--line); }
+.catalog-heading, .catalog-track { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.catalog-heading { padding: 17px 0; color: var(--text); background: none; border: 0; text-align: left; font-weight: 700; }
+.catalog-heading small, .catalog-track small { color: var(--muted); font-weight: 400; }
+.catalog-track { padding: 12px 6px 12px 24px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.catalog-track small { display: block; margin-top: 4px; }
+.catalog-track .button-row { margin: 0; gap: 4px; flex-wrap: wrap; }
+.ai-mood-details { color: var(--muted); border: 1px solid var(--line); padding: 12px; border-radius: 12px; }
+.ai-mood-details summary { cursor: pointer; color: var(--pink); }
+.ai-mood-details textarea { display: block; width: 100%; min-height: 90px; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }

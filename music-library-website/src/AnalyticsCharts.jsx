@@ -41,3 +41,12 @@ export function DailyChart({ entries = [] }) {
     </svg><details><summary>View daily values</summary>{entries.map(e => <p key={e.day}>{e.day} UTC · {e.plays} plays</p>)}</details></>
       : <p>No plays in this period.</p>}</div>;
 }
+
+export function ArtistChart({ entries = [] }) {
+  const max = Math.max(1, ...entries.map(e => Number(e.plays)));
+  return <div className="panel chart-panel"><h2>Top artists</h2><p className="inline-help">Recorded plays across public tracks</p>
+    {entries.length ? <div className="chart-bars">{entries.map((entry,i) => <div key={entry.name}>
+      <div><span>{entry.name}</span><b>{entry.plays}</b></div>
+      <div className="chart-bar-track"><i style={{width: `${Number(entry.plays)/max*100}%`, background: colors[i % colors.length]}} /></div>
+    </div>)}</div> : <p>No artist plays yet.</p>}</div>;
+}

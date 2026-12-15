@@ -1,3 +1,5 @@
+import { CatalogManager } from "./CatalogManager.jsx";
+import { shuffled, moodOptions, requestedMood } from "./listening.js";
 import { BulkUpload, AccountManager, Analytics, OwnerOverview, ListenAssistant } from "./Advanced.jsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasSupabase, supabase } from "./supabase.js";
@@ -62,6 +64,9 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const audioRef = useRef(null);
+  const queueRef = useRef([]);
+  const queueIndex = useRef(-1);
+  const playRequest = useRef(0);
   const [search, setSearch] = useState("");
   const [newPlaylist, setNewPlaylist] = useState("");
   const [profile, setProfile] = useState(() => readStore("sakura-profile", { name: "Alex Morgan", email: "alex@example.com" }));
@@ -126,7 +131,7 @@ export default function App() {
   useEffect(() => {
     if (!hasSupabase) return undefined;
     let active = true;
-    supabase.from("songs").select("id, owner_id, title, artist_name, album_title, file_path, visibility, created_at")
+    supabase.from("songs").select("id, owner_id, title, artist_name, album_title, file_path, visibility, created_at, mood_tags, mood_source")
       .order("created_at", { ascending: false })
       .then(({ data, error }) => {
         if (!active) return;
@@ -135,7 +140,7 @@ export default function App() {
           id: row.id, title: row.title, artist: row.artist_name, album: row.album_title,
           duration: "--:--", color: "cover-violet", plays: 0,
           year: new Date(row.created_at).getFullYear(), private: row.visibility === "private",
-          owner_id: row.owner_id, file_path: row.file_path,
+          owner_id: row.owner_id, file_path: row.file_path, moods: row.mood_tags || [], moodSource: row.mood_source,
         })));
       });
     return () => { active = false; };
@@ -203,6 +208,7 @@ export default function App() {
       try { saved = sessionStorage.getItem("sakura-page-" + next.id) || ""; } catch {}
       const allowed = (next.role === "admin" ? navAdmin : navUser).map(item => item[0]);
       if (next.role !== "admin") allowed.push("player", "upload", "editProfile", "changePassword", "playlistEditor", "albums");
+      else allowed.push("player");
       setPage(allowed.includes(saved) ? saved : next.role === "admin" ? "overview" : "home");
     }
   }
@@ -216,26 +222,29 @@ export default function App() {
       try { sessionStorage.setItem("sakura-page-" + account.id, page); } catch {}
     }
   }, [account?.id, page]);
-  function go(next) { setNotice(""); setPage(next); window.scrollTo({ top: 0, behavior: "auto" }); }
+  function go(next) { setNotice(""); if (next === "search") setSearch(""); setPage(next); window.scrollTo({ top: 0, behavior: "auto" }); }
   function openAuth(mode) { setAuthMode(mode); setNotice(""); setPage("auth"); }
   function seekProgress(value) {
     setProgress(value);
     if (audioRef.current && Number.isFinite(audioRef.current.duration)) audioRef.current.currentTime = audioRef.current.duration * value / 100;
   }
   function playRandomSong() {
-    if (!songs.length) return;
-    const candidates = songs.filter((song) => song.id !== currentSong?.id);
-    const pool = candidates.length ? candidates : songs;
-    playSong(pool[Math.floor(Math.random() * pool.length)]);
+    const queue = shuffled(songs);
+    if (queue.length) playSong(queue[0], { queue });
   }
-  function playAdjacent(direction) {
-    if (!songs.length) return;
-    const currentIndex = songs.findIndex((song) => song.id === currentSong?.id);
-    const nextIndex = (currentIndex + direction + songs.length) % songs.length;
-    playSong(songs[nextIndex]);
+  function playAdjacent(direction, automatic = false) {
+    const queue = queueRef.current;
+    const index = queueIndex.current + direction;
+    if (!queue.length || index < 0 || index >= queue.length) {
+      if (automatic) { setPlaying(false); setProgress(100); }
+      return;
+    }
+    playSong(queue[index], { keepQueue: true, index, stay: automatic });
   }
   function signOut() {
-    loadedAccountId.current = null;
+    loadedAccountId.current = null; ++playRequest.current;
+    queueRef.current = []; queueIndex.current = -1;
+    setAudioUrl(""); setCurrentSong(null);
     if (hasSupabase) supabase.auth.signOut();
     sessionStorage.removeItem("sakura-session"); localStorage.removeItem("sakura-session");
     setAccount(null); setPage("landing"); setPlaying(false); notify("You are signed out.");
@@ -269,7 +278,8 @@ export default function App() {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) { setNotice(error.message); return; }
       const { data: roleInfo } = await supabase.from("profiles").select("display_name, role, is_owner").eq("id", data.user.id).maybeSingle();
-      const role = roleInfo?.role || "user";
+      if (!roleInfo) { await supabase.auth.signOut(); setNotice("Could not load your account profile. Try signing in again."); return; }
+      const role = roleInfo.role || "user";
       if (requestedRole === "admin" && role !== "admin") { await supabase.auth.signOut(); setNotice("This account does not have administrator access."); return; }
       setSession({ id: data.user.id, email, name: roleInfo?.display_name || name || "Music fan", role, is_owner: Boolean(roleInfo?.is_owner) });
       return;
@@ -281,8 +291,7 @@ export default function App() {
       mock.push({ email, name }); writeStore("sakura-demo-users", mock);
       setProfile({ name, email }); setSession({ email, name, role: "user" }); notify("Welcome to Sakura Sound!"); return;
     }
-    if (requestedRole === "admin") {
-      if (email !== "owner@sakurasound.demo" || password !== "demo123") { setNotice("For the local demo, use owner@sakurasound.demo / demo123."); return; }
+    if (email === "owner@sakurasound.demo" && password === "demo123") {
       setSession({ email, name: "Alex Morgan", role: "admin" }); return;
     }
     const known = readStore("sakura-demo-users", []).find((item) => item.email === email);
@@ -290,22 +299,33 @@ export default function App() {
     setProfile({ name: known.name, email }); setSession({ email, name: known.name, role: "user" });
   }
 
-  async function playSong(song) {
+  async function playSong(song, options = {}) {
     if (!song) return;
+    const request = ++playRequest.current;
     if (hasSupabase) {
-      if (!song.file_path) { setNotice("This song does not have an uploaded audio file yet."); return; }
+      if (!song.file_path) { setNotice("This song has no uploaded audio file."); return; }
       const { data, error } = await supabase.storage.from("music-files").createSignedUrl(song.file_path, 3600);
-      if (error) { setNotice(`Could not open this audio file: ${error.message}`); return; }
+      if (request !== playRequest.current) return;
+      if (error) { setNotice(`Could not open this audio file: ${error.message}`); setPlaying(false); return; }
+      if (audioRef.current && audioUrl === data.signedUrl) {
+        audioRef.current.currentTime = 0;
+        audioRef.current.play().catch(() => {});
+      }
       setAudioUrl(data.signedUrl);
-      setCurrentSong(song); setElapsedSeconds(0); setProgress(0); setPlaying(true); go("player");
-      setHistory((previous) => [song.id, ...previous].slice(0, 12));
-      supabase.from("listening_events").insert({ user_id: account.id, song_id: song.id }).then(({ error: eventError }) => {
-        if (eventError) setNotice(`Playback started, but listening history could not be saved: ${eventError.message}`);
+      if (account?.id) supabase.from("listening_events").insert({ user_id: account.id, song_id: song.id }).then(({ error: eventError }) => {
+        if (eventError) setNotice(`Could not save listening history: ${eventError.message}`);
       });
-      return;
     }
-    setHistory((previous) => [song.id, ...previous.filter((id) => id !== song.id)].slice(0, 12));
-    setCurrentSong(song); setElapsedSeconds(0); setProgress(0); setPlaying(true); go("player");
+    if (!options.keepQueue) {
+      const source = options.queue?.length ? options.queue : songs;
+      const unique = [...new Map(source.map(s => [s.id, s])).values()];
+      const at = unique.findIndex(s => s.id === song.id);
+      queueRef.current = at >= 0 ? unique : [song];
+      queueIndex.current = at >= 0 ? at : 0;
+    } else queueIndex.current = options.index;
+    setCurrentSong(song); setElapsedSeconds(0); setProgress(0); setPlaying(true);
+    setHistory(previous => [song.id, ...previous.filter(id => id !== song.id)].slice(0, 100));
+    if (!options.stay) go("player");
   }
   async function toggleFavorite(id) {
     const alreadyFavorite = favorites.includes(id);
@@ -422,7 +442,8 @@ export default function App() {
   }
   async function saveSong(songId, values) {
     if (hasSupabase) {
-      const { error } = await supabase.from("songs").update({ title: values.title, artist_name: values.artist, album_title: values.album }).eq("id", songId);
+      const { error } = await supabase.from("songs").update({ title: values.title, artist_name: values.artist, album_title: values.album,
+        ...(values.moods ? { mood_tags: values.moods, mood_source: values.moodSource || "reviewed" } : {}) }).eq("id", songId);
       if (error) { setNotice(`Could not save song: ${error.message}`); return false; }
     }
     setSongs((items) => items.map((song) => song.id === songId ? { ...song, ...values } : song));
@@ -443,7 +464,8 @@ export default function App() {
     setFavorites((items) => items.filter((id) => id !== songId));
     setHistory((items) => items.filter((id) => id !== songId));
     setPlaylists((items) => items.map((list) => ({ ...list, songs: list.songs.filter((id) => id !== songId) })));
-    setCurrentSong((current) => current?.id === songId ? (songs.find((item) => item.id !== songId) || (hasSupabase ? null : seedSongs[0])) : current);
+    queueRef.current = []; queueIndex.current = -1;
+    setCurrentSong((current) => current?.id === songId ? null : current);
     if (currentSong?.id === songId) { setAudioUrl(""); setPlaying(false); }
     setNotice(""); notify(hasSupabase ? "Song and audio file removed from the library." : "Song removed from this browser's demo catalog.");
     return true;
@@ -464,11 +486,11 @@ export default function App() {
   const albums = useMemo(() => [...new Map(songs.map((song) => [JSON.stringify([song.artist?.toLowerCase(), song.album?.toLowerCase()]), song])).values()], [songs]);
   const userName = account?.name || profile.name || "Music fan";
 
-  if (page === "landing") return <Landing songs={songs} onLogin={() => openAuth("login")} onSignup={() => openAuth("signup")} onAdmin={() => openAuth("admin")} onBrowse={() => openAuth("login")} />;
+  if (page === "landing") return <Landing songs={songs} onLogin={() => openAuth("login")} onSignup={() => openAuth("signup")} onAdmin={() => openAuth("login")} onBrowse={() => openAuth("login")} />;
   if (page === "auth") return <AuthPage mode={authMode} setMode={setAuthMode} submit={submitAuth} notice={notice} setNotice={setNotice} onBack={() => go("landing")} />;
 
   return <div className="app-shell">
-    {hasSupabase && <audio ref={audioRef} src={audioUrl || undefined} style={{ display: "none" }} onTimeUpdate={(event) => { const audio = event.currentTarget; setElapsedSeconds(audio.currentTime || 0); if (audio.duration) setProgress(audio.currentTime / audio.duration * 100); }} onLoadedMetadata={(event) => { const seconds = Math.floor(event.currentTarget.duration || 0); if (currentSong && seconds) setCurrentSong((song) => song ? { ...song, duration: formatTime(seconds) } : song); }} onEnded={() => { setPlaying(false); setProgress(100); }} onError={() => { setPlaying(false); setNotice("The audio file could not be loaded. Check that it is a supported audio file and still exists in Supabase Storage."); }} />}
+    {hasSupabase && <audio ref={audioRef} src={audioUrl || undefined} style={{ display: "none" }} onTimeUpdate={(event) => { const audio = event.currentTarget; setElapsedSeconds(audio.currentTime || 0); if (audio.duration) setProgress(audio.currentTime / audio.duration * 100); }} onLoadedMetadata={(event) => { const seconds = Math.floor(event.currentTarget.duration || 0); if (currentSong && seconds) setCurrentSong((song) => song ? { ...song, duration: formatTime(seconds) } : song); }} onEnded={() => playAdjacent(1, true)} onError={() => { setPlaying(false); setNotice("The audio file could not be loaded. Check that it is a supported audio file and still exists in Supabase Storage."); }} />}
     <aside className="sidebar">
       <Brand />
       <div className="sidebar-label">{isAdmin ? "ADMIN CONSOLE" : "YOUR SPACE"}</div>
@@ -482,8 +504,9 @@ export default function App() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-tag">Good music, good mood.</div><label className="global-search"><span>⌕</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search songs, artists, albums" onFocus={() => !isAdmin && page !== "search" && go("search")} /></label><button className="avatar top-avatar" onClick={() => go(isAdmin ? "accounts" : "settings")}>{userName.slice(0, 1).toUpperCase()}</button></header>
       <div className="demo-banner"><span>{isMock ? "Demo build" : "Connected library"}</span> {isMock ? "This local preview uses sample data. Connect Supabase before presenting it." : "Accounts, songs, uploads, playlists, favorites, listening history, playback, and play statistics use Supabase. The Library Owner manages admin access after registration."}</div>
-      {isAdmin ? <AdminPage onAdded={(song) => setSongs(old => [song, ...old])} page={page} songs={songs} invites={adminInvites} registeredUsers={registeredUsers} deletingUserId={deletingUserId} playbackStats={playbackStats} isOwner={Boolean(account?.is_owner)} changeCatalogRole={changeCatalogRole} deleteRegisteredUser={deleteRegisteredUser} go={go} notify={notify} notice={notice} setNotice={setNotice} addSong={addAdminSong} addInvite={addInvite} saveSong={saveSong} deleteSong={deleteSong} revokeInvite={revokeInvite} /> : <UserPage onAdded={(song) => setSongs(old => [song, ...old])} connected={hasSupabase} page={page} songs={songs} displayedSongs={displayedSongs} albums={albums} favorites={favorites} playlists={playlists} setPlaylists={setPlaylists} updatePlaylistSongs={updatePlaylistSongs} deletePlaylist={deletePlaylist} history={history} profile={profile} userName={userName} currentSong={currentSong} playing={playing} progress={progress} elapsedSeconds={elapsedSeconds} volume={volume} setVolume={setVolume} search={search} setSearch={setSearch} go={go} playSong={playSong} playRandomSong={playRandomSong} playAdjacent={playAdjacent} toggleFavorite={toggleFavorite} setPlaying={setPlaying} setProgress={seekProgress} newPlaylist={newPlaylist} setNewPlaylist={setNewPlaylist} createPlaylist={createPlaylist} uploadSong={uploadSong} saveProfile={saveProfile} savePassword={savePassword} notice={notice} setNotice={setNotice} notify={notify} signOut={signOut} />}
-      {!isAdmin && currentSong && <PlayerBar song={currentSong} playing={playing} setPlaying={setPlaying} progress={progress} elapsedSeconds={elapsedSeconds} setProgress={seekProgress} volume={volume} setVolume={setVolume} onPrevious={() => playAdjacent(-1)} onNext={() => playAdjacent(1)} go={() => go("player")} />}
+      {isAdmin && page !== "player" ? <AdminPage playSong={playSong} onMoodSaved={(id, moods, moodSource) => setSongs(old => old.map(s => s.id === id ? { ...s, moods, moodSource } : s))} onAdded={(song) => setSongs(old => [song, ...old])} page={page} songs={songs} invites={adminInvites} registeredUsers={registeredUsers} deletingUserId={deletingUserId} playbackStats={playbackStats} isOwner={Boolean(account?.is_owner)} changeCatalogRole={changeCatalogRole} deleteRegisteredUser={deleteRegisteredUser} go={go} notify={notify} notice={notice} setNotice={setNotice} addSong={addAdminSong} addInvite={addInvite} saveSong={saveSong} deleteSong={deleteSong} revokeInvite={revokeInvite} /> : <UserPage onAdded={(song) => setSongs(old => [song, ...old])} connected={hasSupabase} page={page} songs={songs} displayedSongs={displayedSongs} albums={albums} favorites={favorites} playlists={playlists} setPlaylists={setPlaylists} updatePlaylistSongs={updatePlaylistSongs} deletePlaylist={deletePlaylist} history={history} profile={profile} userName={userName} currentSong={currentSong} playing={playing} progress={progress} elapsedSeconds={elapsedSeconds} volume={volume} setVolume={setVolume} search={search} setSearch={setSearch} go={go} playSong={playSong} playRandomSong={playRandomSong} playAdjacent={playAdjacent} toggleFavorite={toggleFavorite} setPlaying={setPlaying} setProgress={seekProgress} newPlaylist={newPlaylist} setNewPlaylist={setNewPlaylist} createPlaylist={createPlaylist} uploadSong={uploadSong} saveProfile={saveProfile} savePassword={savePassword} notice={notice} setNotice={setNotice} notify={notify} signOut={signOut} />}
+      {currentSong && <PlayerBar song={currentSong} playing={playing} setPlaying={setPlaying} progress={progress} elapsedSeconds={elapsedSeconds} setProgress={seekProgress} volume={volume} setVolume={setVolume} onPrevious={() => playAdjacent(-1)} onNext={() => playAdjacent(1)} go={() => go("player")} />}
+      {isAdmin && <nav className="mobile-nav admin-mobile-nav">{navAdmin.map(([key,label,icon]) => <button key={key} className={page === key ? "active" : ""} onClick={() => go(key)}><Icon>{icon}</Icon><small>{label.split(" ")[0]}</small></button>)}</nav>}
       {!isAdmin && <nav className="mobile-nav">{navUser.slice(0, 5).map(([key, label, icon]) => <button key={key} className={page === key ? "active" : ""} onClick={() => go(key)}><Icon>{icon}</Icon><small>{label.split(" ")[0]}</small></button>)}</nav>}
     </main>
     {toast && <div className="toast">✓ &nbsp;{toast}</div>}
@@ -494,12 +517,12 @@ function Landing({ songs, onLogin, onSignup, onAdmin, onBrowse }) {
   const featuredSongs = songs.slice(0, 5);
   const heroSong = featuredSongs[0];
   return <div className="landing">
-    <header className="landing-header"><Brand compact /><nav><button className="text-button" onClick={onAdmin}>Admin portal</button><button className="text-button" onClick={onLogin}>Log in</button><button className="button button-pink button-small" onClick={onSignup}>Create account</button></nav></header>
+    <header className="landing-header"><Brand compact /><nav><button className="text-button" onClick={onLogin}>Log in</button><button className="button button-pink button-small" onClick={onSignup}>Create account</button></nav></header>
     <section className="landing-hero"><div className="hero-copy"><span className="eyebrow"><i /> YOUR MUSIC, YOUR MOOD</span><h1>Find the feeling<br />in every <em>song.</em></h1><p>A personal library for the songs you love. Save favorites, build playlists, and keep your music close.</p><div className="hero-actions"><button className="button button-pink" onClick={onSignup}>Create your account <span>→</span></button><button className="button button-outline" onClick={onBrowse}>Explore the library</button></div><div className="hero-note"><span className="mini-avatars"><b>A</b><b>M</b><b>J</b></span><span>Made for the music you keep coming back to.</span></div></div>
       <div className="hero-art"><div className="hero-glow" /><div className="hero-disc"><div /><span>✿</span></div><div className="floating-card floating-one">{heroSong ? <><Cover song={heroSong} size="small"/><span><b>{heroSong.title}</b><small>{heroSong.artist}</small></span></> : <span><b>Your library</b><small>Sign in to get started</small></span>}<button onClick={onBrowse}>▶</button></div><div className="floating-card floating-two"><span className="wave-bars"><i/><i/><i/><i/><i/><i/><i/></span><span><b>Your next favorite</b><small>is one click away</small></span></div><div className="hero-spark spark-one">✦</div><div className="hero-spark spark-two">✧</div></div>
     </section>
     <section className="landing-library"><div className="section-heading"><div><span className="eyebrow">SHARED LIBRARY</span><h2>Songs added by the Library Owner.</h2></div><button className="text-button pink-text" onClick={onBrowse}>Sign in to listen →</button></div>{featuredSongs.length ? <div className="landing-covers">{featuredSongs.map((song) => <button className="landing-song" key={song.id} onClick={onBrowse}><Cover song={song} /><b>{song.title}</b><small>{song.artist}</small></button>)}</div> : <EmptyState title="The catalog is ready" text="Public songs will appear here when the Library Owner uploads them." />}</section>
-    <footer className="landing-footer"><span>© Sakura Sound · Music Library</span><button className="text-button" onClick={onAdmin}>Library owner sign in</button><span>Sign in to listen and save your music.</span></footer>
+    <footer className="landing-footer"><span>© Sakura Sound · Music Library</span><span>Sign in to listen and save your music.</span></footer>
   </div>;
 }
 
@@ -532,10 +555,26 @@ function SongCards({ songs, playSong, toggleFavorite, favorites, limit }) {
 }
 
 function UserPage(props) {
-  const { connected, page, songs, displayedSongs, albums, favorites, playlists, history, profile, userName, currentSong, playing, progress, elapsedSeconds, volume, setVolume, search, setSearch, go, playSong, playRandomSong, playAdjacent, toggleFavorite, setPlaying, setProgress, newPlaylist, setNewPlaylist, createPlaylist, updatePlaylistSongs, deletePlaylist, uploadSong, saveProfile, savePassword, notice, setNotice, notify } = props;
+  const { connected, page, songs, displayedSongs, albums, favorites, playlists, history, profile, userName, currentSong, playing, progress, elapsedSeconds, volume, setVolume, search, setSearch, go, playSong: startSong, playRandomSong, playAdjacent, toggleFavorite, setPlaying, setProgress, newPlaylist, setNewPlaylist, createPlaylist, updatePlaylistSongs, deletePlaylist, uploadSong, saveProfile, savePassword, notice, setNotice, notify } = props;
   const [editingSong, setEditingSong] = useState(null);
   const [newTitle, setNewTitle] = useState("");
   const [selectedArtist, setSelectedArtist] = useState(null);
+  const [selectedAlbum, setSelectedAlbum] = useState(null);
+  const [searchFilter, setSearchFilter] = useState("All");
+  function shuffleCollection(collection) {
+    const queue = shuffled(collection);
+    if (queue.length) startSong(queue[0], { queue });
+  }
+  function playSong(song) {
+    let queue = songs;
+    if (page === "favorites") queue = songs.filter(s => favorites.includes(s.id));
+    if (page === "history") queue = [...new Set(history)].map(id => songs.find(s => s.id === id)).filter(Boolean);
+    if (page === "playlists" && editingSong) queue = editingSong.songs.map(id => songs.find(s => s.id === id)).filter(Boolean);
+    if (page === "artists" && selectedArtist) queue = songs.filter(s => s.artist?.toLowerCase() === selectedArtist);
+    if (page === "albums" && selectedAlbum) queue = songs.filter(s => JSON.stringify([s.artist, s.album]) === selectedAlbum);
+    if (page === "search") queue = displayedSongs;
+    startSong(song, { queue });
+  }
   const isFiltered = search.trim().length > 0;
   const personalSongs = songs.filter((song) => song.private);
   const favoriteSongs = songs.filter((song) => favorites.includes(song.id));
@@ -579,16 +618,35 @@ function UserPage(props) {
           onClick={() => setSelectedArtist(artist.name.toLocaleLowerCase())}><Cover song={artist.songs[0]} /><b>{artist.name}</b><small>{artist.songs.length} songs</small></button>)}</div>}
     </div>;
   }
-  if (page === "search") return <div className="content"><PageTitle eyebrow="DISCOVER" title={isFiltered ? title : "Search & Browse"} subtitle="Find songs by title, artist, or album." /><label className="search-large"><span>⌕</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search songs, artists, albums" /></label><div className="filter-chips"><button className="chip active">All</button><button className="chip" onClick={() => setSearch("The Weeknd")}>Artists</button><button className="chip" onClick={() => setSearch("After Hours")}>Albums</button></div>{filtered.length ? <SongRows songs={filtered} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} /> : <EmptyState title="No songs found" text="Try another title, artist, or album." />}</div>;
+  if (page === "search") {
+    const q = search.trim().toLowerCase();
+    const matches = songs.filter(s => [s.title,s.artist,s.album].some(v => String(v || "").toLowerCase().includes(q)));
+    const artistGroups = [...new Map(matches.map(s => [s.artist?.toLowerCase(), s])).values()];
+    const albumGroups = [...new Map(matches.map(s => [JSON.stringify([s.artist,s.album]), s])).values()];
+    return <div className="content"><PageTitle eyebrow="DISCOVER" title={q ? "Search results" : "Search & Browse"} subtitle="Find songs by title, artist, or album." />
+      <label className="search-large"><span>⌕</span><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search songs, artists, albums" /></label>
+      <div className="filter-chips">{["All","Artists","Albums"].map(f => <button key={f} className={"chip " + (searchFilter === f ? "active" : "")} onClick={() => setSearchFilter(f)}>{f}</button>)}</div>
+      {searchFilter === "Artists" ? <div className="album-grid">{artistGroups.map(s => <button className="album-card" key={s.artist} onClick={() => { setSelectedArtist(s.artist.toLowerCase()); go("artists"); }}><Cover song={s} /><b>{s.artist}</b><small>Artist</small></button>)}</div>
+       : searchFilter === "Albums" ? <div className="album-grid">{albumGroups.map(s => <button className="album-card" key={JSON.stringify([s.artist,s.album])} onClick={() => { setSelectedAlbum(JSON.stringify([s.artist,s.album])); go("albums"); }}><Cover song={s} /><b>{s.album}</b><small>{s.artist}</small></button>)}</div>
+       : <SongRows songs={matches} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Try another title, artist, or album." />}
+    </div>;
+  }
   if (page === "library") return <div className="content"><PageTitle eyebrow="YOUR MUSIC" title="My Library" subtitle="Your saved songs and private uploads." action={<button className="button button-pink button-small" onClick={() => go("upload")}>＋ Upload music</button>} /><div className="stat-strip"><MiniStat value={songs.length} label="Songs" /><MiniStat value={albums.length} label="Albums" /><MiniStat value={favorites.length} label="Favorites" /></div><SectionHeading title="Artists" action="Browse artists" onAction={() => go("artists")} /><SectionHeading title="Albums" action="Browse albums" onAction={() => go("albums")} /><SectionHeading title="Personal uploads" /><SongRows songs={personalSongs} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Your uploads will appear here." /><SectionHeading title="All songs" /><SongRows songs={songs} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} /></div>;
   if (page === "playlists") return <div className="content"><PageTitle eyebrow="YOUR COLLECTION" title="Your playlists" subtitle="Your playlists are saved to your account." action={<button className="button button-pink button-small" onClick={() => go("playlistEditor")}>＋ New playlist</button>} />{playlists.length ? <div className="playlist-grid">{playlists.map((list, i) => <button className="playlist-card" key={list.id} onClick={() => { setNewTitle(list.name); setEditingSong(list); }}><div className={"playlist-mosaic mosaic-" + (i % 4)}><Cover song={availablePlaylistSongs(list)[0]} size="small" /></div><b>{list.name}</b><small>{availablePlaylistSongs(list).length} songs · Your playlist</small></button>)}</div> : <EmptyState title="No playlists yet" text="Create a playlist, then add songs from your library." />}{editingSong && <div className="panel playlist-detail"><div className="section-heading"><div><span className="eyebrow">PLAYLIST</span><h2>{newTitle}</h2></div><div className="button-row"><button className="text-button pink-text" onClick={async () => { await deletePlaylist(editingSong.id); setEditingSong(null); }}>Delete playlist</button><button className="text-button" onClick={() => setEditingSong(null)}>Close</button></div></div><SongRows songs={availablePlaylistSongs(editingSong)} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Add a song from Search & Browse." /><div className="add-to-playlist"><select id="playlist-add-select"><option value="">Choose a song to add…</option>{songs.filter((song) => !editingSong.songs.includes(song.id)).map((song) => <option value={song.id} key={song.id}>{song.title} — {song.artist}</option>)}</select><button className="button button-outline button-small" onClick={() => { const id = document.getElementById("playlist-add-select").value; if (id) addToPlaylist(id, editingSong.id); }}>Add song</button></div></div>}</div>;
-  if (page === "favorites") return <div className="content"><PageTitle eyebrow="YOUR COLLECTION" title="Favorites" subtitle="The songs you want to keep close." /><SongRows songs={favoriteSongs} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Tap the heart on a song to save it here." /></div>;
+  if (page === "favorites") return <div className="content"><PageTitle eyebrow="YOUR COLLECTION" title="Favorites" subtitle="The songs you want to keep close." action={<button className="button button-outline" disabled={!favoriteSongs.length} onClick={() => shuffleCollection(favoriteSongs)}>Shuffle favorites</button>} /><SongRows songs={favoriteSongs} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Tap the heart on a song to save it here." /></div>;
   if (page === "history") return <div className="content"><PageTitle eyebrow="YOUR LISTENING" title="Listening history" subtitle="Your recent listening, all in one place." /><SongRows songs={historySongs} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} emptyText="Play a song to start your history." /></div>;
-  if (page === "home") return <div className="content"><section className="welcome-heading"><span className="eyebrow">YOUR LIBRARY, YOUR MOOD</span><h1>Good evening, {userName.split(" ")[0]} <span className="wave">✿</span></h1><p>Pick up where you left off, or find a song for right now.</p></section><ListenAssistant songs={songs} favorites={favorites} history={history} playSong={playSong} userName={userName} /><section className="hero-listen"><div><span className="eyebrow">YOUR SOUNDTRACK</span><h2>A soundtrack for<br />right now.</h2><p>Discover songs in your shared library and keep your music organized.</p><button className="button button-pink" onClick={() => songs.length ? playRandomSong() : go("search")}>{songs.length ? "▶  Play something" : "Browse the library"}</button></div><div className="hero-album-stack">{songs.length ? <><Cover song={songs[0]} size="hero" /><Cover song={songs[2] || songs[0]} size="hero-back" /></> : <div className="mix-art"><span>♫</span><span>✿</span></div>}</div></section><section className="section-block"><SectionHeading title="Recently played" action="See history" onAction={() => go("history")} />{recentSongs.length ? <SongCards songs={recentSongs} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} limit={5} /> : songs.length ? <SongCards songs={songs} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} limit={5} /> : <EmptyState title="No songs yet" text="The library owner’s uploads will appear here." />}</section><section className="section-block"><SectionHeading title="Your playlists" action="View playlists" onAction={() => go("playlists")} />{playlists.length ? <div className="playlist-grid">{playlists.slice(0,4).map((list) => <button className="playlist-card" key={list.id} onClick={() => go("playlists")}><div className="playlist-mosaic"><Cover song={availablePlaylistSongs(list)[0] || songs[0]} size="small" /></div><b>{list.name}</b><small>{availablePlaylistSongs(list).length} songs</small></button>)}</div> : <EmptyState title="No playlists yet" text="Create a playlist and add songs from your library." />}</section></div>;
-  return <div className="content"><PageTitle eyebrow="DISCOVER" title={title} subtitle="Browse songs, albums, and artists from your library." />{page === "albums" ? <div className="album-grid">{albums.map((song) => <button key={JSON.stringify([song.artist, song.album])} className="album-card" onClick={() => { setSearch(song.album); go("search"); }}><Cover song={song} /><b>{song.album}</b><small>{song.artist}</small></button>)}</div> : <><SectionHeading title="Popular songs" /><SongCards songs={filtered} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} /></>}</div>;
+  if (page === "home") return <div className="content"><section className="welcome-heading"><span className="eyebrow">YOUR LIBRARY, YOUR MOOD</span><h1>Good evening, {userName.split(" ")[0]} <span className="wave">✿</span></h1><p>Pick up where you left off, or find a song for right now.</p></section><ListenAssistant songs={songs} favorites={favorites} history={history} playSong={startSong} userName={userName} /><section className="hero-listen"><div><span className="eyebrow">YOUR SOUNDTRACK</span><h2>A soundtrack for<br />right now.</h2><p>Discover songs in your shared library and keep your music organized.</p><button className="button button-pink" onClick={() => songs.length ? playRandomSong() : go("search")}>{songs.length ? "▶  Play something" : "Browse the library"}</button></div><div className="hero-album-stack">{songs.length ? <><Cover song={songs[0]} size="hero" /><Cover song={songs[2] || songs[0]} size="hero-back" /></> : <div className="mix-art"><span>♫</span><span>✿</span></div>}</div></section><section className="section-block"><SectionHeading title="Recently played" action="See history" onAction={() => go("history")} />{recentSongs.length ? <SongCards songs={recentSongs} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} limit={5} /> : songs.length ? <SongCards songs={songs} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} limit={5} /> : <EmptyState title="No songs yet" text="The library owner’s uploads will appear here." />}</section><section className="section-block"><SectionHeading title="Your playlists" action="View playlists" onAction={() => go("playlists")} />{playlists.length ? <div className="playlist-grid">{playlists.slice(0,4).map((list) => <button className="playlist-card" key={list.id} onClick={() => go("playlists")}><div className="playlist-mosaic"><Cover song={availablePlaylistSongs(list)[0] || songs[0]} size="small" /></div><b>{list.name}</b><small>{availablePlaylistSongs(list).length} songs</small></button>)}</div> : <EmptyState title="No playlists yet" text="Create a playlist and add songs from your library." />}</section></div>;
+  if (page === "albums" && selectedAlbum) {
+    const tracks = songs.filter(s => JSON.stringify([s.artist,s.album]) === selectedAlbum);
+    return <div className="content"><button className="button button-outline" onClick={() => setSelectedAlbum(null)}>← All albums</button>
+      <PageTitle eyebrow="ALBUM" title={tracks[0]?.album || "Album"} subtitle={tracks[0]?.artist} action={<button className="button button-outline" disabled={!tracks.length} onClick={() => shuffleCollection(tracks)}>Shuffle album</button>} />
+      <SongRows songs={tracks} playSong={playSong} favorites={favorites} toggleFavorite={toggleFavorite} />
+    </div>;
+  }
+  return <div className="content"><PageTitle eyebrow="DISCOVER" title={title} subtitle="Browse songs, albums, and artists from your library." />{page === "albums" ? <div className="album-grid">{albums.map((song) => <button key={JSON.stringify([song.artist, song.album])} className="album-card" onClick={() => setSelectedAlbum(JSON.stringify([song.artist, song.album]))}><Cover song={song} /><b>{song.album}</b><small>{song.artist}</small></button>)}</div> : <><SectionHeading title="Popular songs" /><SongCards songs={filtered} playSong={playSong} toggleFavorite={toggleFavorite} favorites={favorites} /></>}</div>;
 }
 
-function AdminPage({ onAdded, page, songs, invites, registeredUsers, deletingUserId, playbackStats, isOwner, changeCatalogRole, deleteRegisteredUser, go, notify, notice, setNotice, addSong, addInvite, saveSong: persistSong, deleteSong, revokeInvite }) {
+function AdminPage({ playSong, onMoodSaved, onAdded, page, songs, invites, registeredUsers, deletingUserId, playbackStats, isOwner, changeCatalogRole, deleteRegisteredUser, go, notify, notice, setNotice, addSong, addInvite, saveSong: persistSong, deleteSong, revokeInvite }) {
   const [editSong, setEditSong] = useState(null);
   const [editValues, setEditValues] = useState({ title: "", artist: "", album: "" });
   const [inviteNote, setInviteNote] = useState("");
@@ -603,7 +661,8 @@ function AdminPage({ onAdded, page, songs, invites, registeredUsers, deletingUse
   if (page === "upload") return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title="Upload & Organize" subtitle="Add a track to the shared library." /><form className="panel upload-panel" onSubmit={addSong}><div className="upload-icon">↑</div><h2>Choose a track file</h2><label className="file-picker">Select audio file<input type="file" name="file" accept="audio/*" required /></label><div className="form-grid"><label>Song title<input name="title" placeholder="Track title" required /></label><label>Artist<input name="artist" placeholder="Artist name" required /></label><label className="wide-field">Album<input name="album" placeholder="Album name" /></label></div>{notice && <div className="form-notice">{notice}</div>}<button className="button button-pink" type="submit">Upload track</button><p className="inline-help">Audio files and song details are saved to the shared Supabase library.</p></form></div>;
   if (page === "accounts" && hasSupabase) return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title="Registered accounts" subtitle="New sign-ups appear here. Ask a trusted person to create an account, then manage their access below." /><div className="stat-strip"><MiniStat value={registeredUsers.length} label="Registered accounts" /><MiniStat value={registeredUsers.filter((user) => user.role === "user").length} label="Listener accounts" /><MiniStat value={registeredUsers.filter((user) => user.role === "admin").length} label="Admin accounts" /></div>{notice && <div className="form-notice">{notice}</div>}<div className="panel table-panel"><div className="table-title-row"><h2>Most recent registrations</h2><span className="status-pill status-ok">Live database</span></div><div className="admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Joined / access</span></div>{registeredUsers.length ? registeredUsers.map((user) => <div className="admin-table-row" key={user.id}><span>{user.display_name || "Music fan"}</span><span>{user.email || "—"}</span><span>{user.is_owner ? "Library Owner" : user.role === "admin" ? "Catalog Admin" : "Listener"}</span><span className="registered-status"><span>{user.created_at ? new Date(user.created_at).toLocaleDateString() : "—"} · {user.email_confirmed_at ? "Verified" : "Unverified"}</span>{isOwner && !user.is_owner && <span className="registered-actions"><button className="text-button pink-text" onClick={() => changeCatalogRole(user)}>{user.role === "admin" ? "Remove admin" : "Make admin"}</button><button className="text-button delete-account-button" disabled={deletingUserId === user.id} onClick={() => deleteRegisteredUser(user)}>{deletingUserId === user.id ? "Deleting…" : "Delete account"}</button></span>}</span></div>) : <p className="inline-help">No registrations are in the database yet. Create a user account to see it listed here.</p>}</div><p className="inline-help">Only the Library Owner can delete accounts. Deletion is permanent; accounts with uploaded songs must have those songs removed first.</p></div>;
   if (page === "accounts" || page === "invite") return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title={title} subtitle={page === "accounts" ? "Invite trusted admins and review account status." : "Send an invite; new admins set their own password."} action={page === "accounts" && <button className="button button-pink button-small" onClick={() => { setNotice(""); go("invite"); }}>＋ Add administrator</button>} />{page === "invite" ? <form className="panel edit-form" onSubmit={(e) => { setInviteNote(""); addInvite(e); }}><label>Full name<input name="name" placeholder="Jordan Lee" required /></label><label>Email address<input name="email" type="email" placeholder="jordan@example.com" required /></label><label>Access role<select name="role"><option>Catalog Admin</option></select></label><div className="permission-note"><b>Catalog Admin access</b><span>Can upload, organize, edit music, review duplicates, and view listening statistics.</span><small>Only a Library Owner can manage admin accounts.</small></div>{notice && <div className="form-notice">{notice}</div>}<div className="button-row"><button className="button button-pink" type="submit">Send admin invitation</button><button className="button button-outline" type="button" onClick={() => go("accounts")}>Cancel</button></div><p className="inline-help">Demo mode shows the invite flow but does not send an email.</p></form> : <><div className="stat-strip"><MiniStat value={invites.length + 1} label="Admin accounts" /><MiniStat value={invites.filter((item) => item.status === "Invite pending").length} label="Invites pending" /><MiniStat value="Owner" label="Your role" /></div><div className="panel table-panel"><div className="table-title-row"><h2>Administrator accounts</h2><span className="status-pill status-ok">Invite-only</span></div><div className="admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Status / action</span></div><div className="admin-table-row"><span>Alex Morgan</span><span>owner@sakurasound.demo</span><span>Library Owner</span><span className="status-pill status-ok">Active</span></div>{invites.map((invite, index) => <div className="admin-table-row" key={invite.email || index}><span>{invite.name}</span><span>{invite.email}</span><span>{invite.role}</span><span className="admin-status-actions"><span className="status-pill status-pending">{invite.status}</span>{invite.status === "Invite pending" && <button className="text-button revoke-button" onClick={() => revokeInvite(invite.email)}>Revoke</button>}</span></div>)}<p className="inline-help">Revoke removes a pending demo invitation only. Active real accounts need a secure server function to change access.</p></div></>}</div>;
-  if (page === "songs") return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title="Music library" subtitle={hasSupabase ? "Manage songs and audio stored in your Supabase project." : "Edit song details or remove a track from this browser's demo catalog."} action={<button className="button button-pink button-small" onClick={() => go("upload")}>＋ Upload music</button>} />{notice && <div className="form-notice">{notice}</div>}{editSong ? <form className="panel edit-form" onSubmit={saveSong}><h2>Edit song details</h2><label>Song title<input value={editValues.title} onChange={(e) => setEditValues({ ...editValues, title: e.target.value })} /></label><label>Artist<input value={editValues.artist} onChange={(e) => setEditValues({ ...editValues, artist: e.target.value })} /></label><label>Album<input value={editValues.album} onChange={(e) => setEditValues({ ...editValues, album: e.target.value })} /></label><div className="button-row"><button className="button button-pink">Save changes</button><button className="button button-outline" type="button" onClick={() => setEditSong(null)}>Cancel</button><button className="button button-danger" type="button" onClick={async () => { if (await deleteSong(editSong)) setEditSong(null); }}>Delete song</button></div></form> : <div className="panel table-panel"><div className="admin-table-head song-table-head"><span>Track</span><span>Album</span><span>Duration</span><span>Edit</span></div>{songs.length ? songs.map((song, index) => <SongRow key={song.id} song={song} index={index} admin onEdit={startEdit} />) : <EmptyState title="No uploaded songs yet" text="Upload an audio file to add the first track to your library." />}</div>}</div>;
+  if (page === "songs") return <><CatalogManager songs={songs} go={go} saveSong={persistSong} deleteSong={deleteSong} playSong={playSong} />
+    {notice && <div className="form-notice" role="alert">{notice}</div>}</>;
   if (page === "review") return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title="Upload review" subtitle="Check the real catalog for matching song titles and artists." /><div className="panel table-panel"><h2>Possible duplicates</h2>{duplicateSongs.length ? duplicateSongs.map((song) => <div className="admin-table-row" key={song.id}><span>{song.title}</span><span>{song.artist}</span><span>{song.album}</span><span><button className="text-button pink-text" onClick={() => deleteSong(song.id)}>Remove duplicate</button></span></div>) : <EmptyState title="No matching duplicates" text="The current catalog has no songs with the same title and artist." />}</div></div>;
   if (page === "stats") return <div className="content"><PageTitle eyebrow="LIBRARY OWNER" title="Listening statistics" subtitle="Counts come from song play events recorded in the database." /><div className="stat-strip"><MiniStat value={playbackStats.total} label="Recorded play starts" /><MiniStat value={playbackStats.top.length} label="Songs played" /><MiniStat value={songs.length} label="Songs in catalog" /></div><div className="panel chart-panel"><h2>Most played songs</h2>{playbackStats.top.length ? playbackStats.top.map((entry, index) => <div className="bar-song" key={entry.song.id}><span>{index + 1}</span><div><b>{entry.song.title}</b><small>{entry.song.artist}</small><i style={{ width: `${Math.max(8, entry.plays / playbackStats.top[0].plays * 100)}%` }} /></div><strong>{entry.plays}</strong></div>) : <EmptyState title="No plays recorded yet" text="Play a song from a listener account and its play will appear here." />}</div></div>;
   return <div className="content"><section className="welcome-heading"><span className="eyebrow">LIBRARY OWNER WORKSPACE</span><h1>Overview</h1><p>A live view of your music library.</p></section><div className="stats-grid"><StatCard label="TOTAL SONGS" value={songs.length} note="Saved in the catalog" icon="♫" /><StatCard label="ALBUMS" value={new Set(songs.map((song) => song.album)).size} note="From uploaded tracks" icon="▣" /><StatCard label="ARTISTS" value={new Set(songs.map((song) => song.artist)).size} note="In your catalog" icon="♙" /><StatCard label="PLAY STARTS" value={playbackStats.total} note="Recorded from listeners" icon="▥" /></div><div className="admin-dashboard-grid"><div className="panel chart-panel"><div className="section-heading"><div><span className="eyebrow">REAL PLAY ACTIVITY</span><h2>Most played songs</h2></div><button className="text-button pink-text" onClick={() => go("stats")}>View stats →</button></div>{playbackStats.top.length ? playbackStats.top.slice(0,4).map((entry,index)=><div className="top-song" key={entry.song.id}><span>{String(index+1).padStart(2,"0")}</span><Cover song={entry.song} size="tiny" /><div><b>{entry.song.title}</b><small>{entry.song.artist}</small></div><strong>{entry.plays}</strong></div>) : <EmptyState title="No plays recorded yet" text="Listener play activity will appear here." />}</div><div className="panel activity-panel"><span className="eyebrow">CATALOG</span><h2>Recently uploaded</h2>{songs.length ? songs.slice(0,4).map((song)=><div className="activity-line" key={song.id}><i className="dot-pink"/><div><b>{song.title}</b><small>{song.artist} · {song.album}</small></div></div>) : <p className="inline-help">Upload a track to start your catalog.</p>}<div className="quick-actions"><button className="button button-outline button-small" onClick={() => go("upload")}>＋ Add music</button><button className="button button-outline button-small" onClick={() => go("songs")}>Edit catalog</button></div></div></div></div>;
